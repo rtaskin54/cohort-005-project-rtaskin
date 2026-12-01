@@ -4,4 +4,4 @@ The refund window, watch limit, completion limit and claimed-seat rule decide wh
 
 ## Consequences
 
-Don't "fix" the admin screen by disabling Approve when a limit is crossed. Enforcement belongs in the learner's request flow (see issue #7, where the request action doesn't enforce the completion limit yet).
+Don't "fix" the admin screen by disabling Approve when a limit is crossed. Enforcement belongs in the learner's request flow, through `checkRefundEligibility`, which both the course page's offer and the request action use. The admin screen computes its warnings from the same usage figures.
