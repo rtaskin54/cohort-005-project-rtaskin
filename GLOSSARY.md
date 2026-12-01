@@ -34,3 +34,13 @@ _Avoid_: Completed, Paid out
 
 **Failed Refund**:
 A Refund where the money couldn't be sent. The Refund Request stays approved, because the decision hasn't changed.
+
+### Access
+
+**Access**:
+A learner's right to view a course's lessons. A learner gains Access by enrolling, through a purchase or a redeemed seat. A learner with an Open Refund Request keeps Access until the request is decided.
+_Avoid_: Ownership, License
+
+**Revoke**:
+To take away a learner's Access to a course. Approving a Refund Request revokes Access immediately. Declining one leaves Access untouched. Revoking Access never erases the learner's progress, so a learner who buys the course again picks up where they left off.
+_Avoid_: Unenroll, Remove, Ban
