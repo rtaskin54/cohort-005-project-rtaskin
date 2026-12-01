@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import * as schema from "~/db/schema";
 import {
@@ -112,13 +112,28 @@ export function decideRefundRequest(
   });
 }
 
-// The same limits the learner's refund offer uses. On this screen they only
-// raise warnings: the admin's decision is final. See docs/adr/0003.
+// Refund eligibility limits. checkRefundEligibility enforces them for
+// learners; the admin screen only warns about them, because the admin's
+// decision is final. See docs/adr/0003.
 export const REFUND_WINDOW_DAYS = 14;
 export const REFUND_WATCH_LIMIT_SECONDS = 2 * 60 * 60;
 export const REFUND_COMPLETION_LIMIT = 0.5;
 
-// Whole calendar days, not 24-hour periods, matching the refund offer.
+// Compare whole days, not hours: a purchase at 23:00 still gets its full
+// fourteenth day.
+function asDayString(when: Date) {
+  const month = String(when.getMonth() + 1).padStart(2, "0");
+  const day = String(when.getDate()).padStart(2, "0");
+  return `${when.getFullYear()}-${month}-${day}`;
+}
+
+function lastDayInWindow(purchasedAt: string) {
+  const windowEnd = new Date(purchasedAt);
+  windowEnd.setDate(windowEnd.getDate() + REFUND_WINDOW_DAYS);
+  return asDayString(windowEnd);
+}
+
+// Whole calendar days, not 24-hour periods.
 function calendarDaysBetween(from: Date, to: Date) {
   const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
   return Math.round((day(to) - day(from)) / 86_400_000);
@@ -256,4 +271,102 @@ export function listRefundRequests(
     ...row,
     ...getRefundUsage(db, { ...row, now }),
   }));
+}
+
+export type RefundEligibility =
+  | { eligible: true; purchaseId: number; amount: number; lastDayInWindow: string }
+  | { eligible: false; status: 403 | 409; error: string };
+
+function getLatestPurchase(db: Db, userId: number, courseId: number) {
+  return db
+    .select()
+    .from(purchases)
+    .where(and(eq(purchases.userId, userId), eq(purchases.courseId, courseId)))
+    .orderBy(desc(purchases.createdAt))
+    .get();
+}
+
+/**
+ * Whether a learner may raise a Refund Request for their latest purchase of a
+ * course. The course page's offer and the request action both use this, so
+ * the two can't disagree.
+ */
+export function checkRefundEligibility(
+  db: Db,
+  input: { userId: number; courseId: number; now: Date }
+): RefundEligibility {
+  const purchase = getLatestPurchase(db, input.userId, input.courseId);
+  if (!purchase) {
+    return { eligible: false, status: 403, error: "You have not bought this course." };
+  }
+
+  const openRequest = db
+    .select({ id: refunds.id })
+    .from(refunds)
+    .where(
+      and(
+        eq(refunds.purchaseId, purchase.id),
+        eq(refunds.status, RefundStatus.Open)
+      )
+    )
+    .get();
+  if (openRequest) {
+    return {
+      eligible: false,
+      status: 409,
+      error: "You already have an open refund request on this purchase.",
+    };
+  }
+
+  const { usage, warnings } = getRefundUsage(db, {
+    userId: input.userId,
+    courseId: input.courseId,
+    purchaseId: purchase.id,
+    purchasedAt: purchase.createdAt,
+    requestedAt: input.now.toISOString(),
+    now: input.now,
+  });
+
+  // The window runs from the purchase day to the fourteenth day after it,
+  // inclusive.
+  if (usage.daysSincePurchase < 0 || warnings.pastWindow) {
+    return {
+      eligible: false,
+      status: 403,
+      error: `The ${REFUND_WINDOW_DAYS}-day window has closed.`,
+    };
+  }
+
+  // A claimed seat from a team licence belongs to the team: the buyer can't
+  // hand it back on their own.
+  if (warnings.claimedSeat) {
+    return {
+      eligible: false,
+      status: 403,
+      error: "A claimed team seat cannot be refunded.",
+    };
+  }
+
+  if (warnings.overCompletionLimit) {
+    return {
+      eligible: false,
+      status: 403,
+      error: "You have completed too much of this course to request a refund.",
+    };
+  }
+
+  if (warnings.overWatchLimit) {
+    return {
+      eligible: false,
+      status: 403,
+      error: "You have watched too much of this course to request a refund.",
+    };
+  }
+
+  return {
+    eligible: true,
+    purchaseId: purchase.id,
+    amount: purchase.amountPaid,
+    lastDayInWindow: lastDayInWindow(purchase.createdAt),
+  };
 }

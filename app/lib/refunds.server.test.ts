@@ -2,7 +2,11 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
-import { decideRefundRequest, listRefundRequests } from "./refunds.server";
+import {
+  checkRefundEligibility,
+  decideRefundRequest,
+  listRefundRequests,
+} from "./refunds.server";
 
 type TestDb = ReturnType<typeof createTestDb>;
 
@@ -341,3 +345,130 @@ describe("listRefundRequests", () => {
     expect(Object.values(row.warnings).some(Boolean)).toBe(false);
   });
 });
+
+describe("checkRefundEligibility", () => {
+  let testDb: TestDb;
+  let base: ReturnType<typeof seedBaseData>;
+  let purchase: typeof schema.purchases.$inferSelect;
+  const now = new Date("2026-11-20T12:00:00.000Z");
+
+  beforeEach(() => {
+    testDb = createTestDb();
+    base = seedBaseData(testDb);
+    purchase = testDb
+      .insert(schema.purchases)
+      .values({
+        userId: base.user.id,
+        courseId: base.course.id,
+        amountPaid: 7900,
+        createdAt: "2026-11-15T12:00:00.000Z",
+      })
+      .returning()
+      .get();
+  });
+
+  function check(at = now) {
+    return checkRefundEligibility(testDb, {
+      userId: base.user.id,
+      courseId: base.course.id,
+      now: at,
+    });
+  }
+
+  it("refuses a learner who has completed half the lessons", () => {
+    const lessonA = seedLesson(testDb, base.course.id);
+    seedLesson(testDb, base.course.id);
+    testDb
+      .insert(schema.lessonProgress)
+      .values({
+        userId: base.user.id,
+        lessonId: lessonA,
+        status: schema.LessonProgressStatus.Completed,
+      })
+      .run();
+
+    expect(check()).toEqual({
+      eligible: false,
+      status: 403,
+      error: expect.any(String),
+    });
+  });
+
+  it("offers the full amount paid on the last day of the window", () => {
+    expect(check(new Date("2026-11-29T12:00:00.000Z"))).toEqual({
+      eligible: true,
+      purchaseId: purchase.id,
+      amount: 7900,
+      lastDayInWindow: "2026-11-29",
+    });
+  });
+
+  it("refuses once the window has closed", () => {
+    expect(check(new Date("2026-11-30T12:00:00.000Z"))).toMatchObject({
+      eligible: false,
+      status: 403,
+    });
+  });
+
+  it("refuses a day before the purchase", () => {
+    expect(check(new Date("2026-11-14T12:00:00.000Z"))).toMatchObject({
+      eligible: false,
+      status: 403,
+    });
+  });
+
+  it("refuses while a Refund Request is still Open", () => {
+    testDb
+      .insert(schema.refunds)
+      .values({ purchaseId: purchase.id, reason: "Changed my mind." })
+      .run();
+
+    expect(check()).toMatchObject({ eligible: false, status: 409 });
+  });
+
+  it("allows a new request after a Declined one", () => {
+    testDb
+      .insert(schema.refunds)
+      .values({
+        purchaseId: purchase.id,
+        reason: "Changed my mind.",
+        status: schema.RefundStatus.Declined,
+      })
+      .run();
+
+    expect(check()).toMatchObject({ eligible: true });
+  });
+
+  it("refuses a learner who has watched two hours", () => {
+    const lessonId = seedLesson(testDb, base.course.id);
+    testDb
+      .insert(schema.videoWatchEvents)
+      .values({
+        userId: base.user.id,
+        lessonId,
+        eventType: "pause",
+        positionSeconds: 7200,
+      })
+      .run();
+
+    expect(check()).toMatchObject({ eligible: false, status: 403 });
+  });
+
+  it("refuses a team purchase with a claimed seat", () => {
+    const team = testDb.insert(schema.teams).values({}).returning().get();
+    testDb
+      .insert(schema.coupons)
+      .values({
+        teamId: team.id,
+        courseId: base.course.id,
+        purchaseId: purchase.id,
+        code: "CLAIMED",
+        redeemedByUserId: base.instructor.id,
+        redeemedAt: "2026-11-16T12:00:00.000Z",
+      })
+      .run();
+
+    expect(check()).toMatchObject({ eligible: false, status: 403 });
+  });
+});
+
