@@ -1,95 +1,96 @@
-# What can web push reach without a mobile app?
+# Web push reach for Cadence (researched 2026-12-05)
 
-Research for [#12](https://github.com/rtaskin54/cohort-005-project-rtaskin/issues/12), child of map [#10 Notifications in Cadence](https://github.com/rtaskin54/cohort-005-project-rtaskin/issues/10). Researched 2026-12-04 against primary sources (MDN, WebKit blog, Chrome/Chromium blogs, Mozilla Hacks, caniuse, vendor docs).
+Question: which browsers and platforms can receive web push from Cadence, under what conditions, what it costs to build, and whether web push should ship in v1 or email should be the default out-of-app **Channel** next to the in-app **Notification Feed**.
 
-## TL;DR
+## Answer
 
-- **Desktop:** Web push works in every major desktop browser: Chrome, Edge, Firefox, Opera, and Safari on macOS 13+. No install is needed.
-- **Android:** Chrome, Firefox, Samsung Internet and Opera all support it. No install is needed.
-- **iPhone/iPad:** Push works **only** after the user adds Cadence to the Home Screen and opens it from there as a web app. It does not work in a Safari tab. Most Cadence students on iOS will therefore never be reachable by push.
-- **Permission:** Every engine requires (Firefox, Safari) or strongly rewards (Chrome) asking from a user gesture. Chrome also hides or auto-revokes prompts and permissions for low-engagement or spammy sites. A realistic opt-in rate is a minority of users.
-- **Building it:** It needs a service worker, a manifest (strongly advised), VAPID keys, a subscription table, and server-side sending. The hosted vendors checked (Knock, Novu) do **not** offer native VAPID Web Push. They reach browsers only through FCM, OneSignal, Pushpad and similar services.
-- **Recommendation:** Do **not** ship web push in v1. Make **email** the default out-of-app channel, alongside the in-app Notification Feed. Reconsider web push once we know which Notifications are time-critical and which vendor we picked.
+- **Reach:** Desktop Chrome, Edge, Firefox, Opera, and Safari 16+ on macOS Ventura+ can receive push in a normal tab. So can Android Chrome, Firefox, and Samsung Internet. On iOS/iPadOS 16.4+, push works only in a web app saved to the Home Screen, never in a Safari tab [1][2][3]. Android WebView and iOS WKWebView in-app browsers cannot receive push [1].
+- **Conditions:** The user grants a permission prompt. Firefox (72+ desktop, 79+ Android) and Safari require a user gesture to show the prompt [1][4][7][2]. Chrome has no hard gesture rule in browser-compat-data. Instead it quietens prompts for sites with low accept rates [5][6] and can auto-revoke permission from low-engagement, high-volume sites [8]. On iOS 26, any site can be opened as a web app from the Home Screen, but the user still has to add it manually [9][10].
+- **Build cost:** A service worker (optional only for Safari Declarative Web Push [11]), a manifest (needed for iOS before 26), a VAPID key pair [13], a push-subscriptions table per user and device, and a sender that encrypts payloads (RFC 8291 [14]) and prunes dead subscriptions [12]. Knock has no native web push Channel. It routes web push through FCM [15][16].
+- **Recommendation:** Ship **email as the default out-of-app Channel in v1**, alongside the Notification Feed. Defer web push to a later release as an opt-in Channel. Details are under Recommendation below.
 
-## 1. Desktop and Android support
+## Reach by platform
 
-The Push API is Baseline "widely available" since March 2023 ([MDN Push API](https://developer.mozilla.org/en-US/docs/Web/API/Push_API)). caniuse reports about 97% global usage with full or partial support ([caniuse push-api](https://caniuse.com/push-api)):
+| Platform / browser | Web push? | Conditions | Source |
+| --- | --- | --- | --- |
+| Chrome desktop | Yes (42+) | `applicationServerKey` (VAPID) required | [1] |
+| Edge desktop | Yes (17+) | `applicationServerKey` required | [1] |
+| Firefox desktop | Yes (44+) | `subscribe()`/`requestPermission()` only from a user gesture since 72 | [1][4][7] |
+| Opera desktop | Yes (29+) | none noted | [1] |
+| Safari macOS | Yes (Safari 16+) | "Notifications are supported on macOS Ventura and later"; gesture required | [1][3] |
+| Chrome Android | Yes (42+) | Notifications only via service worker | [1][4] |
+| Firefox Android | Yes (48+) | User gesture required since 79 | [1][4] |
+| Samsung Internet | Yes (mirrors Chrome) | Service-worker notifications only | [1][4] |
+| Safari iOS/iPadOS | 16.4+ **Home Screen web app only** | `Notification` is undefined in a tab. The manifest needs a non-default `display` (pre-iOS 26 rule). Gesture required. | [1][2][4] |
+| Android WebView / iOS WKWebView | No | (`webview_ios`: only via a Home Screen web app) | [1] |
 
-| Browser | Support |
-| --- | --- |
-| Chrome (desktop) | 50+ |
-| Edge | 17+ (Chromium 79+) |
-| Firefox | 44+ |
-| Opera | 42+ |
-| Safari macOS | 16.1+ (macOS Ventura+; caniuse marks 16.1–17.6 "partial", 18.0+ full) |
-| Chrome / Firefox for Android | Supported (current versions) |
-| Samsung Internet | 4+ |
-| Safari on iOS | "Partial" from 16.4: Home Screen web apps only (see §2) |
-| Opera Mini, IE | No |
+MDN marks the Push API "Baseline widely available" since March 2023 [17].
 
-Safari on macOS uses standard W3C Web Push and does not require an Apple Developer Program membership. Servers that allowlist push endpoints must allow `*.push.apple.com` ([WebKit: Meet Web Push](https://webkit.org/blog/12945/meet-web-push/)).
+## Conditions
 
-Delivery behavior differs by browser. Firefox applies a per-site quota to push messages that don't show a notification, and the quota resets on each visit. Chrome has no such quota ([MDN Push API](https://developer.mozilla.org/en-US/docs/Web/API/Push_API)). Chrome has also announced engagement-based push rate limits ([Chrome: web push rate limits](https://developer.chrome.com/blog/web-push-rate-limits)).
+**User gesture and prompt rules**
+- Firefox 72+ desktop and Firefox Android 79+: `Notification.requestPermission()` and `PushManager.subscribe()` work only in response to a user gesture such as a click [1][4]. Without one, Firefox shows only a small icon in the address bar [7].
+- Safari macOS: "requesting a push subscription requires an explicit user gesture" [3]. iOS/iPadOS: the request must be "in response to direct user interaction" [2].
+- Chrome/Edge: browser-compat-data has no gesture note for these [1][4]. **Prior finding "every engine requires a gesture" is not supported.** Instead, Chrome 80+ automatically puts sites with very low accept rates into a **quieter permission UI**, enrolled separately for mobile and desktop [6][5]. Google advises against prompting "immediately after a user lands on the site" [6]. Design every engine the same way: an explicit "Turn on push" button in settings.
 
-## 2. iOS / iPadOS: Home Screen web apps only
+**Home Screen install (iOS/iPadOS)**
+- From iOS/iPadOS 16.4, push works only for Home Screen web apps [2][1]. No Apple Developer Program membership is needed. Servers that allowlist outbound hosts must allow `*.push.apple.com` [2].
+- iOS/iPadOS 26: "By default, every website added to the Home Screen opens as a web app". A manifest is no longer required, giving "zero requirements for 'installability'" [9]. The user still adds the site by hand (Share > Add to Home Screen > Open as Web App) [10]. There is no install prompt Cadence can trigger.
 
-- **Availability:** iOS and iPadOS 16.4 added Web Push, but **only for web apps added to the Home Screen**. A regular Safari tab cannot subscribe. The same Push API, Notifications API and Service Worker code works as on other browsers ([WebKit: Web Push for Web Apps on iOS and iPadOS](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)).
-- **Gesture:** The permission request must come from direct user interaction, such as a tap on a "subscribe" button ([same source](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)).
-- **Badges and Focus:** Home Screen web apps can also set an icon badge (`setAppBadge`), and their notifications respect Focus modes, with the manifest `id` used to sync across devices ([same source](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)).
-- **Installing is now easier (iOS/iPadOS 26):** "By default, every website added to the Home Screen opens as a web app", and "Giving users a web app experience simply no longer requires a manifest file". Users can untoggle "Open as Web App" to make a plain bookmark ([WebKit Features in Safari 26.0](https://webkit.org/blog/17333/webkit-features-in-safari-26-0/)). Before iOS 26, a manifest with `display: standalone` or `fullscreen` was required ([WebKit 16.4 post](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)).
-- **Still no push in Safari tabs:** caniuse still lists Safari on iOS up to 27.2 as only "partial" ([caniuse](https://caniuse.com/push-api)). The user still has to find Share → Add to Home Screen themselves. No API lets a site trigger that install flow on iOS.
-- **EU:** Apple briefly planned to drop Home Screen web apps in the EU under the DMA. It reversed course, and they continue in iOS 17.4+ ([Apple Developer: DMA update](https://developer.apple.com/support/dma-and-apps-in-the-eu/)).
-- **Declarative Web Push:** iOS/iPadOS 18.4+ (Home Screen web apps) and Safari 18.5+ on macOS support a JSON payload format. The browser shows the notification without running a service worker. When a service worker is installed, it can still modify the notification ([WebKit: Meet Declarative Web Push](https://webkit.org/blog/16535/meet-declarative-web-push/); [WebKit Features in Safari 18.4](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/); [Safari 18.5](https://webkit.org/blog/16923/webkit-features-in-safari-18-5/)). Under classic Web Push, WebKit **revokes a subscription** if a push does not produce a visible notification. Declarative messages always produce one, so they avoid that penalty ([Meet Declarative Web Push](https://webkit.org/blog/16535/meet-declarative-web-push/)).
+**Revocation and expiry of subscriptions**
+- Chrome (announced Oct 10, 2025) auto-revokes notification permission when a site has "very low user engagement and a high volume of notifications". This applies on Android and desktop, and installed web apps are exempt. Users can re-grant it via Safety Check [8].
+- Chrome Push API rate limits (rolling out from Jan 2026) apply to disruptive senders: at least 1,000 messages/minute, then HTTP 429 [18]. Cadence is unlikely to hit them.
+- Safari: breaking the `userVisibleOnly` promise (a push that shows no notification) "will result in a push subscription being revoked" [3]. Declarative Web Push subscriptions survive service-worker removal, including removal by ITP [11].
+- Spec: when the user revokes permission, the browser "MUST deactivate" subscriptions. It may fire `pushsubscriptionchange`. Subscriptions can have an `expirationTime` [19][17].
+- RFC 8030: "A push service MAY expire a subscription at any time". Sending to an expired one returns **404** [12]. (Libraries commonly also treat 410 as gone. That is not verified against a primary source here.)
 
-**What this means for Cadence:** An iOS student only gets push if they:
+## What it takes to build
 
-1. install Cadence to the Home Screen,
-2. open it from there,
-3. tap a subscribe button, and
-4. accept the prompt.
+1. **HTTPS + service worker** with `push` and `notificationclick` handlers. `PushManager` is `[SecureContext]` [19][17]. Safari 18.4+ (iOS/iPadOS 18.4, macOS 15.5) can show **Declarative Web Push** payloads without a service worker. The payload is JSON with `web_push: 8030`, `notification.title`, and `navigate`, and it is backward compatible [11].
+2. **Web app manifest** with `display: standalone` or similar, so iOS before 26 can install Cadence as a web app [4]. It is also useful on iOS 26 [9].
+3. **VAPID key pair** (ECDSA P-256). Each send is signed with a JWT whose `exp` is at most 24h, plus an optional `sub` contact [13]. The public key is passed as `applicationServerKey`, which Chrome/Edge require [1].
+4. **Subscriptions table**: user id, endpoint, `p256dh`/`auth` keys, user agent, and created/last-success timestamps. A user can have many rows, one per device and browser. The endpoint is a secret capability URL, so protect the subscribe route against CSRF [17].
+5. **Sender**: encrypt payloads with RFC 8291 (aes128gcm) [14]. Set `TTL`/`Urgency` [12]. Delete rows on 404 [12]. Resubscribe on `pushsubscriptionchange` [17].
+6. **Permission UX**: an in-app opt-in button per device, a "push blocked" explainer, and per-Channel preferences.
 
-That is a narrow funnel for a course-selling site that people mostly visit in a browser tab.
+## Vendor note
 
-## 3. Permission-prompt UX constraints
+Knock's push providers are APNs, FCM, Expo, Amazon SNS, and OneSignal. There is no native browser/VAPID provider [15]. Knock's own tutorial sends web push **through FCM**. It uses the Firebase web SDK token stored as FCM channel data [16]. Web push via Knock therefore adds a Firebase project and SDK on top of steps 1–6.
 
-- **Firefox (72+):** `Notification.requestPermission()` and `PushManager.subscribe()` called without a user gesture are **rejected immediately**. Only a small icon appears in the address bar. Mozilla says unsolicited prompts were denied in over 99% of cases ([Mozilla Hacks: notification permission changes in Firefox 72](https://hacks.mozilla.org/2019/11/upcoming-notification-permission-changes-in-firefox-72/)).
-- **Safari (macOS and iOS):** Subscribing requires an explicit user action, and `userVisibleOnly: true` is mandatory. Silent pushes lead to the subscription being revoked ([WebKit: Meet Web Push](https://webkit.org/blog/12945/meet-web-push/)).
-- **Chrome:**
-  - The quieter permission UI (Chrome 80+) replaces the prompt with a bell icon in the address bar. It applies to users who usually block prompts and to sites with low acceptance rates. Sites with abusive prompts or notifications are auto-enrolled into it (Chrome 84) ([New in Chrome 84](https://developer.chrome.com/blog/new-in-chrome-84); [Chrome Help](https://support.google.com/chrome/answer/3220216)).
-  - Chrome on desktop and Android now **auto-revokes** notification permission from sites with low engagement and high notification volume. Installed web apps are exempt. Chrome reports that under 1% of notifications get any interaction ([Google blog: automatic notification permission revocation](https://blog.google/chromium/automatic-notification-permission/)).
-- **Gesture and context matter:** Without a gesture or context, only 12% of desktop prompts are accepted. After a user interaction, about 30% are ([web.dev: permissions best practices](https://web.dev/articles/permissions-best-practices)).
-- **Best practices:** Use the same web.dev source and [MDN requestPermission](https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static):
-  - Never prompt on page load.
-  - Show a custom pre-prompt explaining the value, and call the browser prompt only when the user says yes.
-  - Offer **email as an alternative**.
-  - Handle `denied`, which is sticky, with instructions for changing site settings. `default` (dismissed) behaves like denied.
-  - Notifications require a secure context (HTTPS).
+## Recommendation
 
-## 4. What a React Router app needs
+- **v1: email is the default out-of-app Channel; the Notification Feed is the in-app surface.** Email reaches every role on every device with no install, gesture, or per-device opt-in.
+- Push would miss iOS users unless they add Cadence to the Home Screen manually [2][9]. It needs per-device opt-in through gesture-gated prompts [1][3]. It is subject to quiet UI and revocation in Chrome [6][8], and with Knock it adds FCM [16]. That is too much cost for an uneven reach in v1.
+- **v1.x**: add web push as an opt-in Channel that mirrors high-value Notifications (for example, an Instructor reply). Use Declarative-Web-Push-shaped payloads so Safari works without depending on the service worker [11].
 
-Note: The repo is on `react-router` 8.3.0, not v7. React Router has no built-in service worker or push support, so all of this is plain web-platform work.
+## Sources
 
-1. **Service worker:** A static `public/sw.js`, registered from the client (for example in `app/root.tsx`). It handles `push` (calls `registration.showNotification()`), `notificationclick` (opens the deep link), and `pushsubscriptionchange` ([MDN Push API](https://developer.mozilla.org/en-US/docs/Web/API/Push_API)). Declarative Web Push can reduce what Safari needs from the worker. Other browsers still need it.
-2. **Web app manifest:** `public/manifest.webmanifest` with `name`, icons, `display: "standalone"` and a stable `id`. It is needed for iOS < 26 Home Screen push and for Focus sync. It also enables the Chrome install that exempts the site from auto-revocation.
-3. **VAPID keys:** A server key pair. The public key is passed as `applicationServerKey` to `pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })` ([MDN PushManager.subscribe](https://developer.mozilla.org/en-US/docs/Web/API/PushManager/subscribe)). The private key signs pushes (RFC 8292).
-4. **Subscription storage:** A new table keyed by Cadence user id, storing `endpoint`, `p256dh`, `auth` and user agent. A user can have many devices. The endpoint is a secret capability URL, and the subscribe route needs CSRF protection ([MDN Push API](https://developer.mozilla.org/en-US/docs/Web/API/Push_API)). Prune rows when the push service returns 404/410.
-5. **Sending:** Encrypt and POST to each endpoint (RFC 8030/8291). In Node this is typically the [`web-push`](https://github.com/web-push-libs/web-push) library.
-6. **UI:** A pre-prompt plus a subscribe button in notification preferences. For iOS Safari-tab users, add instructions to add Cadence to the Home Screen.
+1. https://raw.githubusercontent.com/mdn/browser-compat-data/main/api/PushManager.json
+2. https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/
+3. https://webkit.org/blog/12945/meet-web-push/
+4. https://raw.githubusercontent.com/mdn/browser-compat-data/main/api/Notification.json
+5. https://developer.chrome.com/blog/new-in-chrome-84 (quiet UI history; not fetched directly, cited via search snippet)
+6. https://developer.chrome.com/blog/notification-permission-data-in-crux
+7. https://blog.mozilla.org/futurereleases/2019/11/04/restricting-notification-permission-prompts-in-firefox/
+8. https://blog.google/chromium/automatic-notification-permission/
+9. https://webkit.org/blog/17333/webkit-features-in-safari-26-0/
+10. https://support.apple.com/guide/iphone/open-as-web-app-iphea86e5236/ios
+11. https://webkit.org/blog/16535/meet-declarative-web-push/
+12. https://www.rfc-editor.org/rfc/rfc8030.html
+13. https://www.rfc-editor.org/rfc/rfc8292.html
+14. https://www.rfc-editor.org/rfc/rfc8291.html (cited for aes128gcm payload encryption; not fetched this session)
+15. https://docs.knock.app/integrations/push/overview
+16. https://docs.knock.app/tutorials/sending-web-push-notifications-with-fcm
+17. https://developer.mozilla.org/en-US/docs/Web/API/Push_API
+18. https://developer.chrome.com/blog/web-push-rate-limits
+19. https://www.w3.org/TR/push-api/ (Working Draft, 21 Nov 2026)
 
-**Hosted vendors:** A vendor would mostly move items 3–5 off our plate, but the two checked don't do it natively:
+## Unverified / open
 
-- **Knock** lists APNs, FCM, Expo, OneSignal and Amazon SNS as push providers, with no native VAPID web push ([Knock push overview](https://docs.knock.app/integrations/push/overview)).
-- **Novu** lists FCM, Expo, APNs, OneSignal, Pusher Beams, Pushpad and a Push Webhook, also with no native VAPID web push ([Novu push integrations](https://docs.novu.co/platform/integrations/push)).
-
-So vendor-delivered web push means signing up for a **second** service (FCM web, OneSignal, Pushpad…) or writing a webhook that runs `web-push` ourselves. Either way, the service worker, manifest and client-side subscribe UX stay our job. That conflicts with the map's "as few services as possible" constraint.
-
-## 5. Recommendation
-
-**Ship email as the default out-of-app channel in v1. Defer web push.**
-
-- **Reach:** Email reaches every user, because `users.email` is already required and unique in `app/db/schema.ts`. Web push reaches only users who opt in on a given device. On iOS it reaches almost nobody unless they install the site to the Home Screen.
-- **Cost:** Web push adds a service worker, a manifest, VAPID key management, a subscriptions table, prompt UX and per-browser QA. It likely also needs a second vendor (FCM/OneSignal/Pushpad), since Knock and Novu don't send VAPID web push themselves. Email is a first-class channel in every hosted vendor.
-- **Fit:** Cadence's Notifications are low-urgency, things like refund decisions, purchases and seat claims. They suit the Notification Feed plus email. Push mainly pays off for time-critical alerts.
-- **Risk:** Chrome's quiet UI, auto-revocation and rate limits, plus Safari's silent-push revocation, all punish a poorly tuned rollout.
-
-Revisit web push as a v2 Channel once the Notification catalogue shows something genuinely time-sensitive, for example a live cohort session starting. At that point, keep the Channel abstraction in the preferences model so push can be added later without a schema rethink.
+- Whether push works on iOS 26 for a site **without a manifest** opened as a web app. browser-compat-data still says the manifest needs a non-default `display` [4], and the Safari 26 post does not mention push [9]. Ship a manifest anyway.
+- Whether a Home Screen web app added from a **third-party iOS browser** (Chrome, Edge on iOS) gets push. WebKit says those browsers can add sites to the Home Screen, but not whether push works there [2].
+- Whether Chrome/Edge will ever hard-require a user gesture. Not documented as a rule. Only quiet UI is documented [6].
+- The exact accept-rate threshold for Chrome's quiet UI is not published in the sources read [6].
+- Whether the 410-vs-404 handling of dead endpoints differs per push service (FCM, Mozilla autopush, Apple) was not checked against each vendor.
+- Whether Knock plans a native web push provider. Its docs say to contact support [15].
+- The Chrome quiet-UI launch post (blog.chromium.org, Jan 2020) did not render, so the Chrome 80 date comes from [6].
